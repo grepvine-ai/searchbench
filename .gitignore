@@ -69,3 +69,5 @@ frontend/results.json.??????
 clickhouse-pr9/clickhouse_data/
 _site/
 /frontend/node_modules
+
+grepvine/.grepvine-stopped
