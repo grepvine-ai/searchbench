@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Run one Grepvine query; timing on stderr.
+#
+# stdin = one request from queries.dsl: the query API's JSON body plus fields only this
+# script reads (amount, a query parameter; sb_group, sb_order, sb_limit, see rows.py).
+# The request is POSTed with curl to .../indexes/{index}/query, following next_page_id
+# while has_next is true. stdout = result rows (rows.py), one JSON array per row.
+# stderr last line = the summed curl %{time_total} of every page; SEARCHBENCH_ROWS=<n>.
+#
+# Paging stops early only for rows the request limits (sb_limit, the "recent" queries):
+#  - without sb_order: after sb_limit results;
+#  - sb_order time (newest first): keys sort newest minute first, so once sb_limit results
+#    are in, the minute of the last of them is the oldest one the answer can need; paging
+#    stops at the first result from an older minute, and rows.py sorts by Timestamp.
+# Counts and group-bys read every page (a count is final only on the last page).
+#
+# A request beginning with UNSUPPORTED: is skipped: a note on stderr, exit 0, no timing
+# (the driver records null), as in the other adapters.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+
+req=$(cat)
+if [[ "$req" == UNSUPPORTED:* ]]; then
+    echo "skipping unsupported query: ${req#UNSUPPORTED:}" >&2
+    exit 0
+fi
+
+amount=$(jq -r '.amount // 50' <<< "$req")
+limit=$(jq -r '.sb_limit // 0' <<< "$req")
+order=$(jq -r '.sb_order // ""' <<< "$req")
+jq -c 'del(.amount) | with_entries(select(.key | startswith("sb_") | not))' <<< "$req" > "$GV_TMP/body.json"
+
+elapsed=0 n=0 page="" collected=0 cutoff=""
+pages=()
+while :; do
+    url="${GV_API}/query?amount=${amount}"
+    [[ -n "$page" ]] && url+="&page=$(jq -rn --arg p "$page" '$p | @uri')"
+    out="$GV_TMP/page-${n}.json"
+    # No -f: an error answer is a JSON body with a code and message, reported below.
+    meta=$(curl -sS -o "$out" -w '%{http_code} %{time_total}' -X POST "$url" \
+        -H @"$GV_AUTH" -H 'Content-Type: application/json' --data-binary @"$GV_TMP/body.json")
+    code=${meta%% *}
+    elapsed=$(awk -v a="$elapsed" -v b="${meta#* }" 'BEGIN { printf "%.6f", a + b }')
+    if [[ "$code" != 200 ]]; then
+        echo "HTTP ${code}: $(head -c 500 "$out")" >&2
+        exit 1
+    fi
+    pages+=("$out")
+    n=$((n + 1))
+    read -r has_next page <<< "$(jq -r '[.pagination.has_next, .pagination.next_page_id] | @tsv' "$out")"
+    [[ "$has_next" == true ]] || break
+    if (( limit > 0 )); then
+        if [[ "$order" == time ]]; then
+            # Minute (first key component) of the limit-th result, once reached.
+            if [[ -z "$cutoff" ]]; then
+                cutoff=$(jq -r --argjson need $((limit - collected)) \
+                    '.results[$need - 1].key // "" | split("/")[0]' "$out")
+            fi
+            collected=$((collected + $(jq '.results | length' "$out")))
+            # Stop once a result from an older minute (a larger inverted minute) has been read.
+            if [[ -n "$cutoff" ]]; then
+                last=$(jq -r '.results[-1].key // "" | split("/")[0]' "$out")
+                [[ -n "$last" && "$last" > "$cutoff" ]] && break
+            fi
+        else
+            collected=$((collected + $(jq '.results | length' "$out")))
+            (( collected >= limit )) && break
+        fi
+    fi
+done
+
+python3 rows.py "$req" "${pages[@]}"
+printf '%s\n' "$elapsed" >&2
