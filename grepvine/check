@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Exit 0 once the index answers and is ready. Reads the index, never searches it, so the
+# check does not warm any cache before a cold try. Fails while ./stop's marker is set.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+[[ -e "$GV_STOPPED" ]] && exit 1
+[[ "$(gv_index 5 | jq -r .state)" == ready ]]

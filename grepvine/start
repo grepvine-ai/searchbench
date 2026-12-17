@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Bring the index service up: GREPVINE_START_CMD, then GREPVINE_COLD_CMD (restart the
+# index service and wipe its cache). The driver runs ./stop + ./start before every
+# query when SEARCHBENCH_RESTART=yes, so the cold hook runs before every query.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+gv_hook GREPVINE_START_CMD
+gv_hook GREPVINE_COLD_CMD
+rm -f "$GV_STOPPED"

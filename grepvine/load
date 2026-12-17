@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Convert $SEARCHBENCH_DATA_DIR/part_*.parquet to gzip NDJSON records (convert.py), upload
+# them with `gv upload --records`, then wait until the index has every document and its
+# background optimization is done. The index must exist (GREPVINE_INSTALL_CMD can create
+# it) and should be empty: uploading a key that exists replaces that document.
+#
+#   GREPVINE_RECORDS_DIR    where the records go (default $SEARCHBENCH_DATA_DIR/grepvine-records);
+#                           records a previous load left there are removed first; kept after the load.
+#   GREPVINE_LOAD_MAX_SECS  give up waiting for the index after this long (default 14400)
+#   GREPVINE_POLL_SECS      seconds between index polls (default 10)
+#   GREPVINE_DOC_BYTES, GREPVINE_FLUSH_ROWS: see convert.py
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+: "${SEARCHBENCH_DATA_DIR:?SEARCHBENCH_DATA_DIR must be set to a directory containing part_*.parquet}"
+: "${GREPVINE_RECORDS_DIR:=${SEARCHBENCH_DATA_DIR%/}/grepvine-records}"
+: "${GREPVINE_LOAD_MAX_SECS:=14400}"
+: "${GREPVINE_POLL_SECS:=10}"
+PY="${GREPVINE_PYTHON:-${GV_HERE}/.venv/bin/python}"
+
+echo "==> converting parquet to records in ${GREPVINE_RECORDS_DIR}"
+rm -f "$GREPVINE_RECORDS_DIR"/records-*.ndjson.gz "$GREPVINE_RECORDS_DIR"/records-*.ndjson.gz.tmp
+totals=$("$PY" convert.py "$GREPVINE_RECORDS_DIR")
+echo "    $totals"
+docs=$(jq -r .documents <<< "$totals")
+
+echo "==> uploading to ${GREPVINE_INDEX}"
+# gv reads its endpoint and key from the environment. --json prints each refused document,
+# then the totals; gv exits non-zero if any document was not stored.
+GREPVINE_API_ENDPOINT="${GREPVINE_URL%/}" gv upload "$GREPVINE_RECORDS_DIR" --records --recursive \
+    --index "$GREPVINE_INDEX" --json
+
+# Settled = ready, every document counted, and optimization at 100% (or no longer
+# reported, which the API does once none runs) on 3 consecutive polls.
+echo "==> waiting for ${docs} documents and optimization to finish"
+t0=$(date +%s); ok=0
+while :; do
+    if st=$(gv_index); then
+        read -r state count pct <<< "$(jq -r '[.state, .document_count, (.optimization_progress_percent // "none")] | @tsv' <<< "$st")"
+        echo "    +$(( $(date +%s) - t0 ))s state=${state} documents=${count}/${docs} optimization=${pct}"
+        if [[ "$state" == ready && "$count" == "$docs" && ( "$pct" == 100 || "$pct" == none ) ]]; then
+            ok=$((ok + 1)); (( ok >= 3 )) && break
+        else
+            ok=0
+            if [[ "$state" == ready && "$count" -gt "$docs" ]]; then
+                echo "index holds ${count} documents, more than the ${docs} uploaded: was it empty?" >&2; exit 1
+            fi
+        fi
+    fi
+    (( $(date +%s) - t0 > GREPVINE_LOAD_MAX_SECS )) && { echo "index not settled after ${GREPVINE_LOAD_MAX_SECS}s" >&2; exit 1; }
+    sleep "$GREPVINE_POLL_SECS"
+done
+echo "==> load done: $(jq -r .rows <<< "$totals") rows in ${docs} documents"
