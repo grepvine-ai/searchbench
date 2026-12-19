@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Run GREPVINE_STOP_CMD, if set, and mark the engine stopped for ./check: a hosted
+# index keeps answering, and the driver waits for ./check to fail after ./stop.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+gv_hook GREPVINE_STOP_CMD
+touch "$GV_STOPPED"

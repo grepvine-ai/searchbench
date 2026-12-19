@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The API reports no server version: print GREPVINE_VERSION if the operator sets one,
+# else the client's.
+set -euo pipefail
+if [[ -n "${GREPVINE_VERSION:-}" ]]; then echo "$GREPVINE_VERSION"; exit 0; fi
+v=$(gv --version 2>/dev/null | head -n1) || v=""
+echo "${v:-unknown}"

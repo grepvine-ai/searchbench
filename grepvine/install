@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Check the client tools, make the converter's Python environment, then run the
+# operator's GREPVINE_INSTALL_CMD (e.g. recreate an empty index), if set. The engine
+# itself runs elsewhere; nothing is installed for it here.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+for bin in curl jq python3 gv; do
+    command -v "$bin" >/dev/null || { echo "$bin not found on PATH" >&2; exit 1; }
+done
+if [[ -z "${GREPVINE_PYTHON:-}" ]]; then
+    [[ -x .venv/bin/python ]] || python3 -m venv .venv
+    .venv/bin/python -m pip install -q -r ../lib/requirements.txt
+fi
+"${GREPVINE_PYTHON:-.venv/bin/python}" -c 'import pyarrow'
+echo "gv: $(gv --version)"
+gv_hook GREPVINE_INSTALL_CMD

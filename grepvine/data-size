@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Bytes of document content the index holds (content_bytes). The service does not
+# report the size of its index structures, so this is the stored text, not the
+# on-disk footprint the other adapters report.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./env.sh
+gv_index | jq -r '.content_bytes'
