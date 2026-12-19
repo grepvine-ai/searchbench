@@ -43,6 +43,12 @@ import gen_queries  # noqa: E402
 
 # --- fake API ------------------------------------------------------------------------------------
 
+# The metadata convert.py writes, with each field's literal type. A document whose field is missing or
+# of another type never matches a comparison on it (gv's search reference), so a field or type typo in
+# queries.dsl would silently count 0: the fake refuses it instead.
+FIELDS = {'service': str, 'severity_text': str, 'scope': str, 'severity_number': int, 'minute': 'timestamp'}
+
+
 def parse_filter(text):
     """The subset of the filter language queries.dsl uses: comparisons joined by AND."""
     if not text:
@@ -53,6 +59,10 @@ def parse_filter(text):
         assert mt, 'unsupported filter term: %r' % part
         field, op, s, ts, num = mt.groups()
         value = s if s is not None else ts if ts is not None else int(num)
+        assert field in FIELDS, 'filter field %r is not metadata convert.py writes' % field
+        want = FIELDS[field]
+        assert (ts is not None) if want == 'timestamp' else (ts is None and type(value) is want), \
+            'filter %r: literal type does not match metadata field %r' % (part, field)
         terms.append((field, op, value, ts is not None))
 
     def get(meta, field, is_ts):
@@ -506,6 +516,17 @@ class Adapter(unittest.TestCase):
                 self.assertLessEqual(len(q['pattern']), 8192)
                 re2.compile(q['pattern'])
         self.assertEqual(sorted(self.queries), list(range(1, 93)))
+
+    def test_filters_match_metadata(self):
+        for n, text in sorted(self.queries.items()):
+            if not text.startswith('UNSUPPORTED'):
+                parse_filter(json.loads(text).get('filter'))     # raises on a field or type typo
+        with self.assertRaises(AssertionError):
+            parse_filter("servce = 'cart'")
+        with self.assertRaises(AssertionError):
+            parse_filter("minute >= '2025-09-23T00:00:00Z'")
+        meta = next(iter(self.fake.docs.values()))[1]
+        self.assertEqual(set(meta), set(FIELDS))
 
     def test_load(self):
         docs = self.fake.docs
